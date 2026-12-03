@@ -2,17 +2,19 @@ package com.fieldscan.offline
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.media.ToneGenerator
-import android.os.Bundle
-import android.os.Build
-import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.Vibrator
+import android.os.*
+import android.provider.MediaStore
 import android.view.Gravity
+import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -40,6 +42,7 @@ class MainActivity : AppCompatActivity() {
  private lateinit var locationInfo: TextView
  private lateinit var countInfo: TextView
  private lateinit var action: Button
+ private lateinit var list: LinearLayout
  private var location: String? = null
  private var stage = 0
  private var qrStart = 0L
@@ -54,37 +57,83 @@ class MainActivity : AppCompatActivity() {
  private var provider: ProcessCameraProvider? = null
  private val prefs by lazy { getSharedPreferences("garment_scanner", MODE_PRIVATE) }
  private val records = mutableListOf<JSONObject>()
- private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+ private val ui = Handler(Looper.getMainLooper())
  private var csvToSave = ""
  private val csvRequestCode = 203
+ private val navy=Color.rgb(0,59,92)
+ private val turquoise=Color.rgb(0,142,168)
+ private val bg=Color.rgb(238,243,246)
+ private fun dp(x:Int)=(x*resources.displayMetrics.density).toInt()
+ private fun rounded(color:Int,radius:Int=16)=GradientDrawable().apply{setColor(color);cornerRadius=dp(radius).toFloat()}
+ private fun label(text:String,size:Float,color:Int=navy)=TextView(this).apply{this.text=text;textSize=size;setTextColor(color)}
+ private fun space(parent:LinearLayout,height:Int){parent.addView(View(this),LinearLayout.LayoutParams(1,dp(height)))}
 
- override fun onCreate(savedInstanceState: Bundle?) {
+ override fun onCreate(savedInstanceState:Bundle?){
   super.onCreate(savedInstanceState)
-  try { val saved=JSONArray(prefs.getString("records","[]"));for(i in 0 until saved.length())records.add(saved.getJSONObject(i)) }catch(_:Exception){}
-  val density=resources.displayMetrics.density
-  val pad=(16*density).toInt()
-  val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(pad,pad,pad,pad);setBackgroundColor(Color.rgb(239,243,246))}
-  val logos=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setBackgroundColor(Color.WHITE)}
-  logos.addView(ImageView(this).apply{setImageResource(R.drawable.johnsons_workwear);scaleType=ImageView.ScaleType.FIT_CENTER},LinearLayout.LayoutParams(0,(70*density).toInt(),1f))
-  logos.addView(ImageView(this).apply{setImageResource(R.drawable.bae_systems);scaleType=ImageView.ScaleType.FIT_CENTER},LinearLayout.LayoutParams(0,(70*density).toInt(),1f))
-  root.addView(logos)
-  root.addView(TextView(this).apply{text="GARMENT SCANNER";textSize=20f;gravity=Gravity.CENTER;setTextColor(Color.rgb(0,59,92));setPadding(0,pad,0,pad/2)})
-  status=TextView(this).apply{textSize=18f;text="Ready for Location QR";gravity=Gravity.CENTER;setPadding(0,pad/2,0,pad/2)}
-  locationInfo=TextView(this).apply{text="Location: Not scanned";textSize=14f;setPadding(0,pad/2,0,pad/2)}
-  action=Button(this).apply{text="START LOCATION QR";isEnabled=true;backgroundTintList=android.content.res.ColorStateList.valueOf(Color.rgb(8,127,189));setOnClickListener{if(stage==0){status.text="Starting camera...";startCamera()}else reset()}}
+  try{val stored=JSONArray(prefs.getString("records","[]"));for(i in 0 until stored.length())records.add(stored.getJSONObject(i))}catch(_:Exception){}
+  val scroll=ScrollView(this).apply{fillViewport=true;setBackgroundColor(bg)}
+  val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(14),dp(16),dp(24))}
+  scroll.addView(root)
+  val brands=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+  brands.addView(ImageView(this).apply{setImageResource(R.drawable.johnsons_workwear);scaleType=ImageView.ScaleType.FIT_CENTER},LinearLayout.LayoutParams(0,dp(56),1f))
+  brands.addView(ImageView(this).apply{setImageResource(R.drawable.bae_systems);scaleType=ImageView.ScaleType.FIT_CENTER},LinearLayout.LayoutParams(0,dp(56),1f))
+  root.addView(brands)
+  space(root,12)
+  root.addView(label("GARMENT SCANNER",22f).apply{typeface=Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER})
+  root.addView(label("Offline recognition  •  Ready for site use",12f,Color.DKGRAY).apply{gravity=Gravity.CENTER})
+  space(root,16)
+  status=label("Ready for Location QR",17f).apply{gravity=Gravity.CENTER;setPadding(dp(12),dp(15),dp(12),dp(15));background=rounded(Color.WHITE)}
+  root.addView(status)
+  space(root,10)
+  locationInfo=label("LOCATION  •  Not scanned",14f).apply{typeface=Typeface.DEFAULT_BOLD}
+  root.addView(locationInfo)
+  space(root,10)
+  action=Button(this).apply{text="START LOCATION QR";isEnabled=true;alpha=1f;backgroundTintList=ColorStateList.valueOf(turquoise);setTextColor(Color.WHITE);setOnClickListener{if(stage==0){status.text="Starting camera...";startCamera()}else reset()}}
+  root.addView(action,LinearLayout.LayoutParams(-1,dp(56)))
+  space(root,12)
+  val cameraFrame=FrameLayout(this).apply{background=rounded(Color.rgb(19,34,46),18);clipToOutline=true}
   preview=PreviewView(this).apply{implementationMode=PreviewView.ImplementationMode.COMPATIBLE}
-  countInfo=TextView(this).apply{textSize=14f;gravity=Gravity.CENTER}
-  val export=Button(this).apply{text="EXPORT CSV";setOnClickListener{exportCsv()}}
-  val clear=Button(this).apply{text="CLEAR RECORDS";setOnClickListener{AlertDialog.Builder(this@MainActivity).setTitle("Clear records?").setMessage("Export first if you need a copy. This deletes all locally saved records.").setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->records.clear();persist();status.text="Records cleared"}.show()}}
-  root.addView(status);root.addView(locationInfo);root.addView(action,LinearLayout.LayoutParams(-1,(56*density).toInt()))
-  root.addView(preview,LinearLayout.LayoutParams(-1,0,1f));root.addView(countInfo)
-  val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
-  row.addView(export,LinearLayout.LayoutParams(0,(52*density).toInt(),1f));row.addView(clear,LinearLayout.LayoutParams(0,(52*density).toInt(),1f))
-  root.addView(row);setContentView(root);updateCount()
+  cameraFrame.addView(preview,FrameLayout.LayoutParams(-1,-1))
+  // Preview-only resize: OCR receives unchanged CameraX frames.
+  root.addView(cameraFrame,LinearLayout.LayoutParams(-1,dp(255)))
+  space(root,18)
+  val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+  row.addView(label("SAVED GARMENTS",17f).apply{typeface=Typeface.DEFAULT_BOLD},LinearLayout.LayoutParams(0,-2,1f))
+  countInfo=label("0 saved",13f,turquoise).apply{gravity=Gravity.END}
+  row.addView(countInfo)
+  root.addView(row)
+  space(root,8)
+  list=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+  root.addView(list)
+  space(root,14)
+  val share=Button(this).apply{text="SHARE TO ADMIN  /  CSV";textSize=16f;backgroundTintList=ColorStateList.valueOf(Color.rgb(21,133,75));setTextColor(Color.WHITE);setOnClickListener{shareCsv()}}
+  root.addView(share,LinearLayout.LayoutParams(-1,dp(58)))
+  space(root,8)
+  val clear=Button(this).apply{text="CLEAR SAVED RECORDS";textSize=16f;backgroundTintList=ColorStateList.valueOf(Color.rgb(177,49,54));setTextColor(Color.WHITE);setOnClickListener{
+   AlertDialog.Builder(this@MainActivity).setTitle("Clear ${records.size} saved records?")
+    .setMessage("Export your records first. This cannot be undone.")
+    .setNegativeButton("Cancel",null).setPositiveButton("Clear records"){_,_->records.clear();persist();status.text="Records cleared"}.show()
+  }}
+  root.addView(clear,LinearLayout.LayoutParams(-1,dp(58)))
+  setContentView(scroll)
+  renderRecords()
   if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)ActivityCompat.requestPermissions(this,arrayOf(Manifest.permission.CAMERA),7)
  }
- private fun updateCount(){countInfo.text="Saved records: ${records.size}"}
- private fun persist(){prefs.edit().putString("records",JSONArray(records).toString()).apply();updateCount()}
+ private fun renderRecords(){
+  countInfo.text="${records.size} saved";list.removeAllViews()
+  if(records.isEmpty()){list.addView(label("No garments scanned yet",14f,Color.GRAY).apply{setPadding(dp(12),dp(16),dp(12),dp(16));background=rounded(Color.WHITE)});return}
+  for(r in records.asReversed().take(80)){
+   val card=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(14),dp(10),dp(14),dp(10));background=rounded(Color.WHITE,12)}
+   val head=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+   head.addView(label(r.optString("garment"),19f).apply{typeface=Typeface.DEFAULT_BOLD},LinearLayout.LayoutParams(0,-2,1f))
+   head.addView(label(r.optString("time"),12f,Color.DKGRAY))
+   card.addView(head)
+   card.addView(label(r.optString("location"),12f,Color.DKGRAY).apply{maxLines=2})
+   list.addView(card);space(list,7)
+  }
+  if(records.size>80)list.addView(label("Showing latest 80. CSV includes all ${records.size} records.",12f,Color.DKGRAY))
+ }
+ private fun persist(){prefs.edit().putString("records",JSONArray(records).toString()).apply();renderRecords()}
  private fun startCamera(){
   if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){status.text="Camera permission required";return}
   if(stage==0)qrStart=SystemClock.elapsedRealtime() else garmentStart=SystemClock.elapsedRealtime()
@@ -109,7 +158,7 @@ class MainActivity : AppCompatActivity() {
   if(stage==0)qr.process(image).addOnSuccessListener{results->
    val value=results.firstOrNull()?.rawValue
    if(!value.isNullOrBlank()&&token==generation&&stage==0){
-    location=value;stage=1;locationInfo.text="Location: $value";action.text="CANCEL / RESET"
+    location=value;stage=1;locationInfo.text="LOCATION  •  $value";action.text="CANCEL / RESET"
     status.text="Location recorded. Opening garment scanner"
     ui.postDelayed({if(stage==1&&token==generation)startCamera()},180)
    }
@@ -124,46 +173,56 @@ class MainActivity : AppCompatActivity() {
      val extraction=(SystemClock.elapsedRealtime()-garmentStart)/1000.0
      val qrSeconds=(garmentStart-qrStart)/1000.0
      stage=2;generation++;provider?.unbindAll()
-     if(records.any{it.optString("garment")==candidate})status.text="DUPLICATE: $candidate (not saved)"
-     else{
+     if(records.any{it.optString("garment")==candidate}){
+      status.text="DUPLICATE  •  $candidate (not saved)";status.setTextColor(Color.rgb(146,88,0));status.background=rounded(Color.rgb(255,242,215))
+     }else{
       val now=Date()
       val record=JSONObject().put("location",location?:"").put("garment",candidate)
        .put("date",SimpleDateFormat("dd/MM/yyyy",Locale.UK).format(now))
        .put("time",SimpleDateFormat("HH:mm:ss",Locale.UK).format(now))
        .put("qr",qrSeconds).put("extraction",extraction)
-      records.add(record);persist();status.text="SAVED $candidate (${String.format(Locale.UK,"%.2f",extraction)} s)"
-      try{ToneGenerator(AudioManager.STREAM_MUSIC,85).apply{startTone(ToneGenerator.TONE_PROP_BEEP,170);ui.postDelayed({release()},350)}}catch(_:Exception){}
+      records.add(record);persist()
+      status.text="✓  GARMENT SAVED  •  $candidate";status.setTextColor(Color.rgb(14,112,54));status.background=rounded(Color.rgb(216,246,226))
+      try{ToneGenerator(AudioManager.STREAM_MUSIC,90).apply{startTone(ToneGenerator.TONE_PROP_BEEP,180);ui.postDelayed({release()},350)}}catch(_:Exception){}
       try{val v=getSystemService(VIBRATOR_SERVICE) as Vibrator;if(Build.VERSION.SDK_INT>=26)v.vibrate(VibrationEffect.createOneShot(100,VibrationEffect.DEFAULT_AMPLITUDE))else v.vibrate(100)}catch(_:Exception){}
      }
-     ui.postDelayed({if(stage==2)reset()},1100)
+     ui.postDelayed({if(stage==2)reset()},1300)
     }
    }else if(candidates.size>1)status.text="Multiple numbers found. Reposition label."
   }.addOnCompleteListener{working=false;proxy.close()}
  }
- private fun reset(){generation++;provider?.unbindAll();location=null;locationInfo.text="Location: Not scanned";stage=0;lastCandidate="";confirmations=0;status.text="Ready for Location QR";action.text="START LOCATION QR"}
- private fun exportCsv(){
-  if(records.isEmpty()){Toast.makeText(this,"No records to export",Toast.LENGTH_SHORT).show();return}
+ private fun reset(){generation++;provider?.unbindAll();location=null;locationInfo.text="LOCATION  •  Not scanned";stage=0;lastCandidate="";confirmations=0;status.text="Ready for Location QR";status.setTextColor(navy);status.background=rounded(Color.WHITE);action.text="START LOCATION QR"}
+ private fun makeCsv():String{
   fun quote(s:String)="\""+s.replace("\"","\"\"")+"\""
-  csvToSave=buildString{append("Location,Garment ID,Date,Time,QR Extraction (s),Barcode Extraction (s)\r\n")
-   for(r in records){append(listOf(r.optString("location"),r.optString("garment"),r.optString("date"),r.optString("time"),String.format(Locale.UK,"%.2f",r.optDouble("qr")),String.format(Locale.UK,"%.2f",r.optDouble("extraction"))).joinToString(","){quote(it)});append("\r\n")}}
-  try{
-   val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
-    addCategory(Intent.CATEGORY_OPENABLE)
-    type="text/csv"
-    putExtra(Intent.EXTRA_TITLE,"garment_scans_${System.currentTimeMillis()}.csv")
-   }
+  return buildString{
+   append("Location,Garment ID,Date,Time,QR Extraction (s),Barcode Extraction (s)\r\n")
+   for(r in records){append(listOf(r.optString("location"),r.optString("garment"),r.optString("date"),r.optString("time"),String.format(Locale.UK,"%.2f",r.optDouble("qr")),String.format(Locale.UK,"%.2f",r.optDouble("extraction"))).joinToString(","){quote(it)});append("\r\n")}
+  }
+ }
+ private fun shareCsv(){
+  if(records.isEmpty()){Toast.makeText(this,"No records to share",Toast.LENGTH_SHORT).show();return}
+  val content="\uFEFF"+makeCsv()
+  if(Build.VERSION.SDK_INT>=29){
+   try{
+    val values=ContentValues().apply{put(MediaStore.MediaColumns.DISPLAY_NAME,"garment_scans_${System.currentTimeMillis()}.csv");put(MediaStore.MediaColumns.MIME_TYPE,"text/csv");put(MediaStore.MediaColumns.RELATIVE_PATH,"Download/GarmentScanner")}
+    val uri=contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)?:throw IllegalStateException("Cannot create CSV")
+    contentResolver.openOutputStream(uri)?.use{it.write(content.toByteArray(Charsets.UTF_8))}?:throw IllegalStateException("Cannot write CSV")
+    val intent=Intent(Intent.ACTION_SEND).apply{type="text/csv";putExtra(Intent.EXTRA_STREAM,uri);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+    startActivity(Intent.createChooser(intent,"Share garment CSV"))
+   }catch(e:Exception){status.text="Share failed: ${e.message}"}
+  }else{
+   csvToSave=content
+   val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="text/csv";putExtra(Intent.EXTRA_TITLE,"garment_scans_${System.currentTimeMillis()}.csv")}
    startActivityForResult(intent,csvRequestCode)
-  }catch(e:Exception){status.text="Export error: ${e.message}"}
+  }
  }
  @Deprecated("Legacy result callback for Android's document picker")
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
   super.onActivityResult(requestCode,resultCode,data)
   if(requestCode!=csvRequestCode||resultCode!=Activity.RESULT_OK)return
   val uri=data?.data?:return
-  try{contentResolver.openOutputStream(uri)?.use{it.write(("\uFEFF"+csvToSave).toByteArray(Charsets.UTF_8))}
-   ?:throw IllegalStateException("Cannot open selected file")
-   Toast.makeText(this,"CSV saved",Toast.LENGTH_LONG).show()
-  }catch(e:Exception){status.text="CSV save failed: ${e.message}"}
+  try{contentResolver.openOutputStream(uri)?.use{it.write(csvToSave.toByteArray(Charsets.UTF_8))}?:throw IllegalStateException("Cannot write CSV");Toast.makeText(this,"CSV saved",Toast.LENGTH_LONG).show()}
+  catch(e:Exception){status.text="CSV save failed: ${e.message}"}
  }
  override fun onDestroy(){generation++;provider?.unbindAll();qr.close();text.close();executor.shutdown();super.onDestroy()}
 }
