@@ -64,38 +64,42 @@ class MainActivity : AppCompatActivity() {
  private val records=mutableListOf<JSONObject>()
  private val backupFile by lazy { AtomicFile(File(filesDir,"garment_records_backup.json")) }
  private val createBackup=registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
-  if(uri!=null)try{
+  if(uri==null){Toast.makeText(this,"Backup cancelled. Records retained.",Toast.LENGTH_LONG).show()}
+  else try{
    val data=JSONObject().put("format","fieldscan-backup-v1").put("records",JSONArray(records)).put("scan_history",history()).toString()
-   contentResolver.openOutputStream(uri)?.use{it.write(data.toByteArray(Charsets.UTF_8))}?:error("Cannot write file")
-   Toast.makeText(this,"Backup saved successfully",Toast.LENGTH_LONG).show()
-  }catch(e:Exception){Toast.makeText(this,"Backup failed: ${e.message}",Toast.LENGTH_LONG).show()}
+   contentResolver.openOutputStream(uri)?.use{it.write(data.toByteArray(Charsets.UTF_8))}?:error("Cannot write backup")
+   AlertDialog.Builder(this).setTitle("Backup saved")
+    .setMessage("Your backup has been saved. Clear ${records.size} exported records now? This cannot be undone in the app. Only proceed if the CSV has been sent to Admin.")
+    .setNegativeButton("KEEP RECORDS",null)
+    .setPositiveButton("CLEAR RECORDS"){_,_->
+      records.clear();sessionCount=0;persist();status.text="Backup saved. Export list cleared."
+    }.show()
+  }catch(e:Exception){Toast.makeText(this,"Backup failed. Records retained: ${e.message}",Toast.LENGTH_LONG).show()}
  }
  private val openBackup=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
   if(uri!=null)try{
-   val content=contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use{it.readText()}?:error("Cannot read file")
+   val content=contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use{it.readText()}?:error("Cannot read backup")
    val backup=JSONObject(content)
    require(backup.optString("format")=="fieldscan-backup-v1"){"Not a compatible garment backup"}
    val imported=backup.getJSONArray("records")
    val incoming=mutableListOf<JSONObject>()
    for(i in 0 until imported.length()){
     val r=imported.getJSONObject(i)
-    require(r.optString("garment").matches(Regex("[0-9]{8}")) && r.optString("location").isNotBlank()){"Invalid garment record"}
+    require(r.optString("garment").matches(Regex("[0-9]{8}"))&&r.optString("location").isNotBlank()){"Invalid garment record"}
     incoming.add(r)
    }
    val existing=records.map{it.optString("garment")}.toMutableSet()
    val additions=incoming.filter{existing.add(it.optString("garment"))}
    AlertDialog.Builder(this).setTitle("Restore backup?")
-    .setMessage("${incoming.size} records in backup. ${additions.size} new records will be added; existing records will be kept. Continue?")
+    .setMessage("${incoming.size} records in backup. Add ${additions.size} new records without replacing existing records?")
     .setNegativeButton("Cancel",null).setPositiveButton("RESTORE"){_,_->
      records.addAll(additions)
-     // Merge historical counters by timestamp and garment ID, without duplicating events.
      val merged=history();val seen=mutableSetOf<String>()
      for(i in 0 until merged.length()){val h=merged.optJSONObject(i);if(h!=null)seen.add("${h.optString("id")}:${h.optLong("timestamp")}")}
      val old=backup.optJSONArray("scan_history")?:JSONArray()
      for(i in 0 until old.length()){val h=old.optJSONObject(i)?:continue;val key="${h.optString("id")}:${h.optLong("timestamp")}";if(h.optLong("timestamp")>0&&seen.add(key))merged.put(h)}
      prefs.edit().putString("scan_history",merged.toString()).commit()
-     persist()
-     Toast.makeText(this,"Restored ${additions.size} new records",Toast.LENGTH_LONG).show()
+     persist();Toast.makeText(this,"Restored ${additions.size} new records",Toast.LENGTH_LONG).show()
     }.show()
   }catch(e:Exception){Toast.makeText(this,"Restore failed: ${e.message}",Toast.LENGTH_LONG).show()}
  }
@@ -125,7 +129,7 @@ class MainActivity : AppCompatActivity() {
   brands.addView(ImageView(this).apply{setImageResource(R.drawable.bae_systems);scaleType=ImageView.ScaleType.FIT_CENTER},LinearLayout.LayoutParams(0,dp(55),1f))
   root.addView(brands);gap(root,8)
   root.addView(label("Garment Scanner",23f).apply{typeface=Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER})
-  root.addView(label("OFFLINE  •  v2.4 backup & restore",11f,Color.DKGRAY).apply{gravity=Gravity.CENTER})
+  root.addView(label("OFFLINE  •  v2.5 backup before clear",11f,Color.DKGRAY).apply{gravity=Gravity.CENTER})
   gap(root,12)
   counters=label("Session 0   •   Today 0   •   Week 0",14f).apply{gravity=Gravity.CENTER;setPadding(dp(8),dp(12),dp(8),dp(12));background=round(Color.WHITE)}
   root.addView(counters);gap(root,12)
@@ -149,12 +153,9 @@ class MainActivity : AppCompatActivity() {
   list=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};root.addView(list);gap(root,14)
   root.addView(Button(this).apply{text="SHARE TO ADMIN  /  CSV";textSize=16f;backgroundTintList=ColorStateList.valueOf(Color.rgb(21,133,75));setTextColor(Color.WHITE);setOnClickListener{shareCsv()}},LinearLayout.LayoutParams(-1,dp(58)))
   gap(root,10)
-  root.addView(label("Backup & Restore",18f).apply{typeface=Typeface.DEFAULT_BOLD});gap(root,8)
-  root.addView(Button(this).apply{text="BACKUP NOW";setOnClickListener{createBackup.launch("garment_backup_${SimpleDateFormat("yyyyMMdd_HHmmss",Locale.UK).format(Date())}.json")}},LinearLayout.LayoutParams(-1,dp(54)))
-  gap(root,8)
   root.addView(Button(this).apply{text="RESTORE BACKUP";setOnClickListener{openBackup.launch(arrayOf("application/json","text/plain","application/octet-stream"))}},LinearLayout.LayoutParams(-1,dp(54)))
   gap(root,10)
-  root.addView(Button(this).apply{text="CLEAR EXPORTED RECORDS";textSize=16f;backgroundTintList=ColorStateList.valueOf(Color.rgb(177,49,54));setTextColor(Color.WHITE);setOnClickListener{clearRecords()}},LinearLayout.LayoutParams(-1,dp(58)))
+  root.addView(Button(this).apply{text="BACKUP & CLEAR RECORDS";textSize=16f;backgroundTintList=ColorStateList.valueOf(Color.rgb(177,49,54));setTextColor(Color.WHITE);setOnClickListener{clearRecords()}},LinearLayout.LayoutParams(-1,dp(58)))
   setContentView(scroll);renderRecords()
   if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)ActivityCompat.requestPermissions(this,arrayOf(Manifest.permission.CAMERA),7)
  }
@@ -188,7 +189,14 @@ class MainActivity : AppCompatActivity() {
   renderRecords()
  }
  private fun undoLast(){val r=records.lastOrNull()?:run{Toast.makeText(this,"No scan to undo",Toast.LENGTH_SHORT).show();return};AlertDialog.Builder(this).setTitle("Undo last scan?").setMessage("Remove garment ${r.optString("garment")}?").setNegativeButton("Cancel",null).setPositiveButton("Undo"){_,_->records.removeAt(records.lastIndex);removeLastHistory(r.optString("garment"));if(sessionCount>0)sessionCount--;persist()}.show()}
- private fun clearRecords(){if(records.isEmpty())return;AlertDialog.Builder(this).setTitle("Clear ${records.size} exported records?").setMessage("Only continue after confirming your CSV has been sent to Admin. Daily and weekly totals will remain.").setNegativeButton("Cancel",null).setPositiveButton("Continue"){_,_->AlertDialog.Builder(this).setTitle("Final confirmation").setMessage("Permanently remove these records from the export list?").setNegativeButton("Keep records",null).setPositiveButton("DELETE RECORDS"){_,_->records.clear();sessionCount=0;persist();status.text="Export list cleared. Session reset."}.show()}.show()}
+ private fun clearRecords(){
+  if(records.isEmpty()){Toast.makeText(this,"No records to back up",Toast.LENGTH_SHORT).show();return}
+  AlertDialog.Builder(this).setTitle("Backup before clearing")
+   .setMessage("Have you sent your CSV to Admin? A dated backup must be saved before records can be cleared.")
+   .setNegativeButton("Cancel",null).setPositiveButton("SAVE BACKUP"){_,_->
+    createBackup.launch("garment_backup_${SimpleDateFormat("yyyyMMdd_HHmmss",Locale.UK).format(Date())}.json")
+   }.show()
+ }
  private fun startCamera(){
   if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){status.text="Camera permission required";return}
   if(stage==0)qrStart=SystemClock.elapsedRealtime() else garmentStart=SystemClock.elapsedRealtime()
