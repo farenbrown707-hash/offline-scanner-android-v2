@@ -13,6 +13,7 @@ import android.media.ToneGenerator
 import android.os.*
 import android.util.AtomicFile
 import java.io.File
+import androidx.activity.result.contract.ActivityResultContracts
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
@@ -61,7 +62,43 @@ class MainActivity : AppCompatActivity() {
  private var provider:ProcessCameraProvider?=null
  private val prefs by lazy {getSharedPreferences("garment_scanner",MODE_PRIVATE)}
  private val records=mutableListOf<JSONObject>()
- private val backupFile by lazy { AtomicFile(File(filesDir, "garment_records_backup.json")) }
+ private val backupFile by lazy { AtomicFile(File(filesDir,"garment_records_backup.json")) }
+ private val createBackup=registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
+  if(uri!=null)try{
+   val data=JSONObject().put("format","fieldscan-backup-v1").put("records",JSONArray(records)).put("scan_history",history()).toString()
+   contentResolver.openOutputStream(uri)?.use{it.write(data.toByteArray(Charsets.UTF_8))}?:error("Cannot write file")
+   Toast.makeText(this,"Backup saved successfully",Toast.LENGTH_LONG).show()
+  }catch(e:Exception){Toast.makeText(this,"Backup failed: ${e.message}",Toast.LENGTH_LONG).show()}
+ }
+ private val openBackup=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+  if(uri!=null)try{
+   val content=contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use{it.readText()}?:error("Cannot read file")
+   val backup=JSONObject(content)
+   require(backup.optString("format")=="fieldscan-backup-v1"){"Not a compatible garment backup"}
+   val imported=backup.getJSONArray("records")
+   val incoming=mutableListOf<JSONObject>()
+   for(i in 0 until imported.length()){
+    val r=imported.getJSONObject(i)
+    require(r.optString("garment").matches(Regex("[0-9]{8}")) && r.optString("location").isNotBlank()){"Invalid garment record"}
+    incoming.add(r)
+   }
+   val existing=records.map{it.optString("garment")}.toMutableSet()
+   val additions=incoming.filter{existing.add(it.optString("garment"))}
+   AlertDialog.Builder(this).setTitle("Restore backup?")
+    .setMessage("${incoming.size} records in backup. ${additions.size} new records will be added; existing records will be kept. Continue?")
+    .setNegativeButton("Cancel",null).setPositiveButton("RESTORE"){_,_->
+     records.addAll(additions)
+     // Merge historical counters by timestamp and garment ID, without duplicating events.
+     val merged=history();val seen=mutableSetOf<String>()
+     for(i in 0 until merged.length()){val h=merged.optJSONObject(i);if(h!=null)seen.add("${h.optString("id")}:${h.optLong("timestamp")}")}
+     val old=backup.optJSONArray("scan_history")?:JSONArray()
+     for(i in 0 until old.length()){val h=old.optJSONObject(i)?:continue;val key="${h.optString("id")}:${h.optLong("timestamp")}";if(h.optLong("timestamp")>0&&seen.add(key))merged.put(h)}
+     prefs.edit().putString("scan_history",merged.toString()).commit()
+     persist()
+     Toast.makeText(this,"Restored ${additions.size} new records",Toast.LENGTH_LONG).show()
+    }.show()
+  }catch(e:Exception){Toast.makeText(this,"Restore failed: ${e.message}",Toast.LENGTH_LONG).show()}
+ }
  private val ui=Handler(Looper.getMainLooper())
  private val navy=Color.rgb(0,59,92)
  private val teal=Color.rgb(0,142,168)
@@ -88,7 +125,7 @@ class MainActivity : AppCompatActivity() {
   brands.addView(ImageView(this).apply{setImageResource(R.drawable.bae_systems);scaleType=ImageView.ScaleType.FIT_CENTER},LinearLayout.LayoutParams(0,dp(55),1f))
   root.addView(brands);gap(root,8)
   root.addView(label("Garment Scanner",23f).apply{typeface=Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER})
-  root.addView(label("OFFLINE  •  v2.3 local backup",11f,Color.DKGRAY).apply{gravity=Gravity.CENTER})
+  root.addView(label("OFFLINE  •  v2.4 backup & restore",11f,Color.DKGRAY).apply{gravity=Gravity.CENTER})
   gap(root,12)
   counters=label("Session 0   •   Today 0   •   Week 0",14f).apply{gravity=Gravity.CENTER;setPadding(dp(8),dp(12),dp(8),dp(12));background=round(Color.WHITE)}
   root.addView(counters);gap(root,12)
@@ -112,6 +149,11 @@ class MainActivity : AppCompatActivity() {
   list=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};root.addView(list);gap(root,14)
   root.addView(Button(this).apply{text="SHARE TO ADMIN  /  CSV";textSize=16f;backgroundTintList=ColorStateList.valueOf(Color.rgb(21,133,75));setTextColor(Color.WHITE);setOnClickListener{shareCsv()}},LinearLayout.LayoutParams(-1,dp(58)))
   gap(root,10)
+  root.addView(label("Backup & Restore",18f).apply{typeface=Typeface.DEFAULT_BOLD});gap(root,8)
+  root.addView(Button(this).apply{text="BACKUP NOW";setOnClickListener{createBackup.launch("garment_backup_${SimpleDateFormat("yyyyMMdd_HHmmss",Locale.UK).format(Date())}.json")}},LinearLayout.LayoutParams(-1,dp(54)))
+  gap(root,8)
+  root.addView(Button(this).apply{text="RESTORE BACKUP";setOnClickListener{openBackup.launch(arrayOf("application/json","text/plain","application/octet-stream"))}},LinearLayout.LayoutParams(-1,dp(54)))
+  gap(root,10)
   root.addView(Button(this).apply{text="CLEAR EXPORTED RECORDS";textSize=16f;backgroundTintList=ColorStateList.valueOf(Color.rgb(177,49,54));setTextColor(Color.WHITE);setOnClickListener{clearRecords()}},LinearLayout.LayoutParams(-1,dp(58)))
   setContentView(scroll);renderRecords()
   if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)ActivityCompat.requestPermissions(this,arrayOf(Manifest.permission.CAMERA),7)
@@ -131,20 +173,17 @@ class MainActivity : AppCompatActivity() {
   if(records.size>80)list.addView(label("Latest 80 shown; CSV includes all records.",12f,Color.DKGRAY))
  }
  private fun restoreRecords(){
-  // Prefer the current saved list. Only use the file backup if preferences are missing or damaged.
   val stored=prefs.getString("records",null)
   val valid=try{if(stored==null)null else JSONArray(stored)}catch(_:Exception){null}
   val arr=valid?:try{JSONArray(String(backupFile.openRead().use{it.readBytes()},Charsets.UTF_8))}catch(_:Exception){JSONArray()}
   for(i in 0 until arr.length())arr.optJSONObject(i)?.let{records.add(it)}
-  // Recreate a missing or damaged preference value from the backup.
-  if(valid==null && records.isNotEmpty())prefs.edit().putString("records",JSONArray(records).toString()).commit()
+  if(valid==null&&records.isNotEmpty())prefs.edit().putString("records",JSONArray(records).toString()).commit()
  }
  private fun persist(){
   val data=JSONArray(records).toString()
-  // Write a separate atomic backup in the app's private internal storage.
   var stream:java.io.FileOutputStream?=null
   try{stream=backupFile.startWrite();stream.write(data.toByteArray(Charsets.UTF_8));backupFile.finishWrite(stream)}
-  catch(e:Exception){if(stream!=null)backupFile.failWrite(stream);Toast.makeText(this,"Local backup failed: ${e.message}",Toast.LENGTH_LONG).show()}
+  catch(e:Exception){if(stream!=null)backupFile.failWrite(stream);Toast.makeText(this,"Automatic backup failed: ${e.message}",Toast.LENGTH_LONG).show()}
   if(!prefs.edit().putString("records",data).commit())Toast.makeText(this,"Could not save records",Toast.LENGTH_LONG).show()
   renderRecords()
  }
