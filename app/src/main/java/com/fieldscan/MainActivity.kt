@@ -73,7 +73,7 @@ class MainActivity : AppCompatActivity() {
  override fun onCreate(savedInstanceState:Bundle?){
   super.onCreate(savedInstanceState)
   try{val arr=JSONArray(prefs.getString("records","[]"));for(i in 0 until arr.length())records.add(arr.getJSONObject(i))}catch(_:Exception){}
-  val scroll=ScrollView(this).apply{isFillViewport=true;setBackgroundColor(background);clipToPadding=false}
+  val scroll=ScrollView(this).apply{isFillViewport=true;setBackgroundColor(this@MainActivity.background);clipToPadding=false}
   val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(14),dp(16),dp(110))}
   scroll.addView(root)
   val brands=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
