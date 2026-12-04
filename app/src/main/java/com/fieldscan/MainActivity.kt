@@ -11,6 +11,8 @@ import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.*
+import android.util.AtomicFile
+import java.io.File
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
@@ -59,6 +61,7 @@ class MainActivity : AppCompatActivity() {
  private var provider:ProcessCameraProvider?=null
  private val prefs by lazy {getSharedPreferences("garment_scanner",MODE_PRIVATE)}
  private val records=mutableListOf<JSONObject>()
+ private val backupFile by lazy { AtomicFile(File(filesDir, "garment_records_backup.json")) }
  private val ui=Handler(Looper.getMainLooper())
  private val navy=Color.rgb(0,59,92)
  private val teal=Color.rgb(0,142,168)
@@ -76,7 +79,7 @@ class MainActivity : AppCompatActivity() {
 
  override fun onCreate(savedInstanceState:Bundle?){
   super.onCreate(savedInstanceState)
-  try{val arr=JSONArray(prefs.getString("records","[]"));for(i in 0 until arr.length())records.add(arr.getJSONObject(i))}catch(_:Exception){}
+  restoreRecords()
   val scroll=ScrollView(this).apply{isFillViewport=true;setBackgroundColor(backgroundColor);clipToPadding=false}
   val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(14),dp(16),dp(110))}
   scroll.addView(root)
@@ -85,7 +88,7 @@ class MainActivity : AppCompatActivity() {
   brands.addView(ImageView(this).apply{setImageResource(R.drawable.bae_systems);scaleType=ImageView.ScaleType.FIT_CENTER},LinearLayout.LayoutParams(0,dp(55),1f))
   root.addView(brands);gap(root,8)
   root.addView(label("Garment Scanner",23f).apply{typeface=Typeface.DEFAULT_BOLD;gravity=Gravity.CENTER})
-  root.addView(label("OFFLINE  •  v2.2 counter trial",11f,Color.DKGRAY).apply{gravity=Gravity.CENTER})
+  root.addView(label("OFFLINE  •  v2.3 local backup",11f,Color.DKGRAY).apply{gravity=Gravity.CENTER})
   gap(root,12)
   counters=label("Session 0   •   Today 0   •   Week 0",14f).apply{gravity=Gravity.CENTER;setPadding(dp(8),dp(12),dp(8),dp(12));background=round(Color.WHITE)}
   root.addView(counters);gap(root,12)
@@ -127,7 +130,24 @@ class MainActivity : AppCompatActivity() {
   }
   if(records.size>80)list.addView(label("Latest 80 shown; CSV includes all records.",12f,Color.DKGRAY))
  }
- private fun persist(){prefs.edit().putString("records",JSONArray(records).toString()).apply();renderRecords()}
+ private fun restoreRecords(){
+  // Prefer the current saved list. Only use the file backup if preferences are missing or damaged.
+  val stored=prefs.getString("records",null)
+  val valid=try{if(stored==null)null else JSONArray(stored)}catch(_:Exception){null}
+  val arr=valid?:try{JSONArray(String(backupFile.openRead().use{it.readBytes()},Charsets.UTF_8))}catch(_:Exception){JSONArray()}
+  for(i in 0 until arr.length())arr.optJSONObject(i)?.let{records.add(it)}
+  // Recreate a missing or damaged preference value from the backup.
+  if(valid==null && records.isNotEmpty())prefs.edit().putString("records",JSONArray(records).toString()).commit()
+ }
+ private fun persist(){
+  val data=JSONArray(records).toString()
+  // Write a separate atomic backup in the app's private internal storage.
+  var stream:java.io.FileOutputStream?=null
+  try{stream=backupFile.startWrite();stream.write(data.toByteArray(Charsets.UTF_8));backupFile.finishWrite(stream)}
+  catch(e:Exception){if(stream!=null)backupFile.failWrite(stream);Toast.makeText(this,"Local backup failed: ${e.message}",Toast.LENGTH_LONG).show()}
+  if(!prefs.edit().putString("records",data).commit())Toast.makeText(this,"Could not save records",Toast.LENGTH_LONG).show()
+  renderRecords()
+ }
  private fun undoLast(){val r=records.lastOrNull()?:run{Toast.makeText(this,"No scan to undo",Toast.LENGTH_SHORT).show();return};AlertDialog.Builder(this).setTitle("Undo last scan?").setMessage("Remove garment ${r.optString("garment")}?").setNegativeButton("Cancel",null).setPositiveButton("Undo"){_,_->records.removeAt(records.lastIndex);removeLastHistory(r.optString("garment"));if(sessionCount>0)sessionCount--;persist()}.show()}
  private fun clearRecords(){if(records.isEmpty())return;AlertDialog.Builder(this).setTitle("Clear ${records.size} exported records?").setMessage("Only continue after confirming your CSV has been sent to Admin. Daily and weekly totals will remain.").setNegativeButton("Cancel",null).setPositiveButton("Continue"){_,_->AlertDialog.Builder(this).setTitle("Final confirmation").setMessage("Permanently remove these records from the export list?").setNegativeButton("Keep records",null).setPositiveButton("DELETE RECORDS"){_,_->records.clear();sessionCount=0;persist();status.text="Export list cleared. Session reset."}.show()}.show()}
  private fun startCamera(){
