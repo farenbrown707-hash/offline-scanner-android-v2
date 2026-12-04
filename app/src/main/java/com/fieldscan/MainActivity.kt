@@ -155,7 +155,22 @@ class MainActivity : AppCompatActivity() {
   }.addOnCompleteListener{working=false;proxy.close()}
  }
  private fun reset(){generation++;provider?.unbindAll();location=null;locationInfo.text="LOCATION  •  Not scanned";stage=0;lastCandidate="";confirmations=0;showStage(-1);status.text="Ready for Location QR";status.setTextColor(navy);status.background=round(Color.WHITE);action.text="START LOCATION QR"}
- private fun makeCsv():String{fun quote(s:String)="\""+s.replace("\"","\"\"")+"\"";return buildString{append("Location,Garment ID,Date,Time,QR Extraction (s),Barcode Extraction (s)\r\n");for(r in records){append(listOf(r.optString("location"),r.optString("garment"),r.optString("date"),r.optString("time"),String.format(Locale.UK,"%.2f",r.optDouble("qr")),String.format(Locale.UK,"%.2f",r.optDouble("extraction"))).joinToString(","){quote(it)});append("\r\n")}}}
+ private fun makeCsv(): String {
+  fun quote(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
+  return buildString {
+   append("Location,Garment ID,Date,Time,QR Extraction (s),Barcode Extraction (s)\r\n")
+   for (r in records) {
+    val fields = listOf(
+     r.optString("location"), r.optString("garment"),
+     r.optString("date"), r.optString("time"),
+     String.format(Locale.UK, "%.2f", r.optDouble("qr")),
+     String.format(Locale.UK, "%.2f", r.optDouble("extraction"))
+    )
+    append(fields.joinToString(",") { quote(it) })
+    append("\r\n")
+   }
+  }
+ }
  private fun shareCsv(){if(records.isEmpty()){Toast.makeText(this,"No records to share",Toast.LENGTH_SHORT).show();return};val content="\uFEFF"+makeCsv();if(Build.VERSION.SDK_INT>=29){try{val values=ContentValues().apply{put(MediaStore.MediaColumns.DISPLAY_NAME,"garment_scans_${System.currentTimeMillis()}.csv");put(MediaStore.MediaColumns.MIME_TYPE,"text/csv");put(MediaStore.MediaColumns.RELATIVE_PATH,"Download/GarmentScanner")};val uri=contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)?:throw IllegalStateException("Cannot create CSV");contentResolver.openOutputStream(uri)?.use{it.write(content.toByteArray(Charsets.UTF_8))}?:throw IllegalStateException("Cannot write CSV");val intent=Intent(Intent.ACTION_SEND).apply{type="text/csv";putExtra(Intent.EXTRA_STREAM,uri);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)};startActivity(Intent.createChooser(intent,"Share garment CSV"))}catch(e:Exception){status.text="Share failed: ${e.message}"}}else Toast.makeText(this,"CSV sharing requires Android 10 or later",Toast.LENGTH_LONG).show()}
  override fun onDestroy(){generation++;provider?.unbindAll();qr.close();text.close();executor.shutdown();super.onDestroy()}
 }
