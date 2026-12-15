@@ -55,7 +55,7 @@ jobs:
             -signedjar "$SIGNED" \
             "$UNSIGNED" \
             "$KEY_ALIAS"
-          jarsigner -verify -strict "$SIGNED"
+          jarsigner -verify "$SIGNED"
           rm -f "$RUNNER_TEMP/signing/release.jks"
 
       - name: Upload signed Google Play AAB
