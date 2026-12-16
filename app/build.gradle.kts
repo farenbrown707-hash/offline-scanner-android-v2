@@ -5,13 +5,13 @@ plugins {
 
 android {
     namespace = "com.fieldscan.offline"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.fieldscan.offline"
-        minSdk = 23
-        targetSdk = 35
-        versionCode = 1
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 2
         versionName = "0.1"
     }
 
